@@ -4,6 +4,8 @@ plugins {
 }
 
 android {
+    namespace 'com.dan.perspective'
+
     signingConfigs {
         'default' {
             File keystoreConfigFile = file('keystore.config')
@@ -19,8 +21,7 @@ android {
         }
     }
 
-    compileSdkVersion 30
-    buildToolsVersion "30.0.2"
+    compileSdkVersion 35
 
     defaultConfig {
         applicationId "com.dan.perspective"
@@ -51,6 +52,9 @@ android {
     }
     buildFeatures {
         dataBinding true
+    }
+    lint {
+        warning 'ExpiredTargetSdkVersion'
     }
     kotlinOptions {
         jvmTarget = '1.8'

@@ -143,9 +143,8 @@ class EditPerspectiveImageView @JvmOverloads constructor(
         canvas.drawLine( pointFrom.x, pointFrom.y, pointTo.x, pointTo.y, paint )
     }
 
-    override fun onDraw(canvas: Canvas?) {
+    override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (null == canvas) return
 
         val bitmap = super.getBitmap() ?: return
         val viewRect = super.viewRect

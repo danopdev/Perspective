@@ -8,6 +8,7 @@ There is an auto-detection (but doesn't work correctly all the time).
 For edit mode you can lock a direction (horizontal or vertical) so you can move points only in one direction.
 
 * [Screenshots](#screenshots)
+* [Release build](#release-build)
 * [To Do](#to-do)
 
 ## Screenshots ##
@@ -15,6 +16,12 @@ For edit mode you can lock a direction (horizontal or vertical) so you can move 
 Initial perspective | Auto-detected perspective | Warped preview
 --- | --- | ---
 ![Initial perspective](examples/screenshots/initial_perspective_small.jpg) | ![Warped perspective](examples/screenshots/auto_perspective_small.jpg) | ![Warped preview](examples/screenshots/warped_preview_small.jpg)
+
+## Release build ##
+
+With JDK 17 and Android SDK Platform 35 installed, run `./build-release.sh` to build the unsigned release APK in `app/build/outputs/apk/release`. Additional arguments are passed to Gradle.
+
+The app still targets Android API 30 and does not meet current Google Play target SDK requirements.
 
 ## To Do ##
 
