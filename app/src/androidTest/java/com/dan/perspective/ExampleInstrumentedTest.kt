@@ -9,6 +9,9 @@ import org.opencv.core.Core
 import org.opencv.core.Mat
 import org.opencv.core.MatOfPoint2f
 import org.opencv.core.Point
+import org.opencv.core.Range
+import org.opencv.core.CvType
+import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 
@@ -51,6 +54,31 @@ class ExampleInstrumentedTest {
             output.release()
             source.release()
             bitmap.recycle()
+        }
+
+        @Test
+        fun imageSnapshotSurvivesOriginalRelease() {
+            System.loadLibrary("opencv_java4")
+            val source = Mat(10, 10, CvType.CV_8UC4, Scalar(255.0, 0.0, 0.0, 255.0))
+            val snapshot = Mat(source, Range.all(), Range.all())
+            val points = PerspectivePoints(
+                android.graphics.PointF(0f, 0f), android.graphics.PointF(9f, 0f),
+                android.graphics.PointF(0f, 9f), android.graphics.PointF(9f, 9f)
+            )
+            try {
+                source.release()
+                val bitmap = ImageProcessor.render(snapshot, points, false)
+                try {
+                    assertEquals(10, bitmap.width)
+                    assertEquals(10, bitmap.height)
+                    assertEquals(Color.RED, bitmap.getPixel(5, 5))
+                } finally {
+                    bitmap.recycle()
+                }
+            } finally {
+                snapshot.release()
+                source.release()
+            }
         }
     }
 }

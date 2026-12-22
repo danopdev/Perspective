@@ -28,7 +28,8 @@ class ImageOutputStoreTest {
                 setAttribute(ExifInterface.TAG_MAKE, "Perspective test")
                 saveAttributes()
             }
-            val uri = ImageOutputStore.save(context, bitmap, 90, "perspective-test-${UUID.randomUUID()}", Uri.fromFile(source))
+            val metadata = source.inputStream().use { ExifTools.readExif(it) }
+            val uri = ImageOutputStore.save(context, bitmap, 90, "perspective-test-${UUID.randomUUID()}", metadata)
             savedUri = uri
             context.contentResolver.openInputStream(uri)!!.use { assertNotNull(BitmapFactory.decodeStream(it)) }
             context.contentResolver.openInputStream(uri)!!.use {
@@ -75,11 +76,14 @@ class ImageOutputStoreTest {
         val bitmap = Bitmap.createBitmap(4, 3, Bitmap.Config.ARGB_8888)
         val name = "perspective-test-${UUID.randomUUID()}"
         try {
-            val missingSource = Uri.fromFile(File(context.cacheDir, "missing-${UUID.randomUUID()}.jpg"))
+            val failingMetadata = object : AbstractMap<String, String>() {
+                override val entries: Set<Map.Entry<String, String>>
+                    get() = throw java.io.IOException("Metadata read failed")
+            }
             try {
-                ImageOutputStore.save(context, bitmap, 90, name, missingSource)
+                ImageOutputStore.save(context, bitmap, 90, name, failingMetadata)
                 fail("Expected metadata read to fail")
-            } catch (_: java.io.FileNotFoundException) {
+            } catch (_: java.io.IOException) {
                 context.contentResolver.query(
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                     arrayOf(MediaStore.Images.Media._ID),

@@ -1,10 +1,8 @@
 package com.dan.perspective
 
-import android.content.ContentResolver
 import androidx.exifinterface.media.ExifInterface
-import android.net.Uri
 import java.io.File
-import java.io.FileNotFoundException
+import java.io.InputStream
 
 
 class ExifTools {
@@ -82,19 +80,17 @@ class ExifTools {
             ExifInterface.TAG_XMP,
         )
 
-        fun copyExif(contentResolver: ContentResolver, sourceUri: Uri, destinationFile: File) {
-            val inputStream = contentResolver.openInputStream(sourceUri)
-                ?: throw FileNotFoundException("Could not open source image metadata")
-            inputStream.use {
-                val exifSource = ExifInterface(it)
-                val exifDestination = ExifInterface(destinationFile)
-                for (tag in EXIF_TAGS) {
-                    exifSource.getAttribute(tag)?.let { value ->
-                        exifDestination.setAttribute(tag, value)
-                    }
-                }
-                exifDestination.saveAttributes()
+        fun readExif(inputStream: InputStream): Map<String, String> {
+            val source = ExifInterface(inputStream)
+            return EXIF_TAGS.mapNotNull { tag -> source.getAttribute(tag)?.let { tag to it } }.toMap()
+        }
+
+        fun copyExif(metadata: Map<String, String>, destinationFile: File) {
+            val exifDestination = ExifInterface(destinationFile)
+            for ((tag, value) in metadata) {
+                exifDestination.setAttribute(tag, value)
             }
+            exifDestination.saveAttributes()
         }
     }
 }

@@ -3,6 +3,7 @@ package com.dan.perspective
 
 import android.app.Activity
 import android.content.Context
+import android.content.SharedPreferences
 import kotlin.reflect.KMutableProperty
 import kotlin.reflect.KVisibility
 import kotlin.reflect.full.createType
@@ -11,7 +12,9 @@ import kotlin.reflect.full.declaredMemberProperties
 /**
 Settings: all public var fields will be saved
  */
-class Settings( private val activity: Activity) {
+class Settings(activity: Activity) {
+
+    private val preferences = activity.getPreferences(Context.MODE_PRIVATE)
 
     companion object {
         const val DEFAULT_NAME = "output"
@@ -44,8 +47,6 @@ class Settings( private val activity: Activity) {
     }
 
     private fun loadProperties() {
-        val preferences = activity.getPreferences(Context.MODE_PRIVATE)
-
         forEachSettingProperty { property ->
             when( property.returnType ) {
                 Boolean::class.createType() -> property.setter.call( this, preferences.getBoolean( property.name, property.getter.call(this) as Boolean ) )
@@ -58,7 +59,6 @@ class Settings( private val activity: Activity) {
     }
 
     fun saveProperties() {
-        val preferences = activity.getPreferences(Context.MODE_PRIVATE)
         val editor = preferences.edit()
 
         forEachSettingProperty { property ->
@@ -73,4 +73,48 @@ class Settings( private val activity: Activity) {
 
         editor.apply()
     }
+
+    fun savePerspective(points: PerspectivePoints, width: Int, height: Int) {
+        prevWidth = width
+        prevHeight = height
+        prevLeftTopX = points.pointLeftTop.x
+        prevLeftTopY = points.pointLeftTop.y
+        prevRightTopX = points.pointRightTop.x
+        prevRightTopY = points.pointRightTop.y
+        prevLeftBottomX = points.pointLeftBottom.x
+        prevLeftBottomY = points.pointLeftBottom.y
+        prevRightBottomX = points.pointRightBottom.x
+        prevRightBottomY = points.pointRightBottom.y
+        preferences.edit()
+            .putInt("prevWidth", prevWidth)
+            .putInt("prevHeight", prevHeight)
+            .putFloat("prevLeftTopX", prevLeftTopX)
+            .putFloat("prevLeftTopY", prevLeftTopY)
+            .putFloat("prevRightTopX", prevRightTopX)
+            .putFloat("prevRightTopY", prevRightTopY)
+            .putFloat("prevLeftBottomX", prevLeftBottomX)
+            .putFloat("prevLeftBottomY", prevLeftBottomY)
+            .putFloat("prevRightBottomX", prevRightBottomX)
+            .putFloat("prevRightBottomY", prevRightBottomY)
+            .apply()
+    }
+
+    fun reloadPerspective() {
+        prevWidth = preferences.getInt("prevWidth", 0)
+        prevHeight = preferences.getInt("prevHeight", 0)
+        prevLeftTopX = preferences.getFloat("prevLeftTopX", -1f)
+        prevLeftTopY = preferences.getFloat("prevLeftTopY", -1f)
+        prevRightTopX = preferences.getFloat("prevRightTopX", -1f)
+        prevRightTopY = preferences.getFloat("prevRightTopY", -1f)
+        prevLeftBottomX = preferences.getFloat("prevLeftBottomX", -1f)
+        prevLeftBottomY = preferences.getFloat("prevLeftBottomY", -1f)
+        prevRightBottomX = preferences.getFloat("prevRightBottomX", -1f)
+        prevRightBottomY = preferences.getFloat("prevRightBottomY", -1f)
+    }
+
+    fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) =
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+
+    fun unregisterListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) =
+        preferences.unregisterOnSharedPreferenceChangeListener(listener)
 }

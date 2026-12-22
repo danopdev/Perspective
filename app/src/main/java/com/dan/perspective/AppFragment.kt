@@ -15,11 +15,4 @@ open class AppFragment(val activity: MainActivity) : Fragment() {
         activity.showToast(message)
     }
 
-    fun runOnUiThread(action: ()->Unit) {
-        activity.runOnUiThread(action)
-    }
-
-    fun runAsync( msg: String, callback: ()->Unit ) {
-        activity.runAsync(msg, callback)
-    }
 }

@@ -10,9 +10,6 @@ import android.view.WindowInsets
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.launch
 
 
 class MainActivity : AppCompatActivity() {
@@ -98,23 +95,6 @@ class MainActivity : AppCompatActivity() {
             .setCancelable(false)
             .setPositiveButton("OK") { _, _ -> exitApp() }
             .show()
-    }
-
-    fun runAsync( msg: String, callback: ()->Unit ) {
-        BusyDialog.show(supportFragmentManager, msg)
-
-        GlobalScope.launch(Dispatchers.Default) {
-            callback.invoke()
-            runOnUiThread {
-                BusyDialog.dismiss()
-            }
-        }
-    }
-
-    private fun setBusyDialogTitleAsync(title: String) {
-        runOnUiThread {
-            BusyDialog.setTitle(title)
-        }
     }
 
     private fun initializeApp() {

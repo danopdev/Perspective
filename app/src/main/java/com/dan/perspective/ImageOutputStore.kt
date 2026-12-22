@@ -16,7 +16,7 @@ object ImageOutputStore {
         bitmap: Bitmap,
         quality: Int,
         name: String,
-        sourceUri: Uri?
+        metadata: Map<String, String>?
     ): Uri {
         val resolver = context.contentResolver
         val tempFile = File.createTempFile("perspective_", ".jpg", context.cacheDir)
@@ -26,7 +26,7 @@ object ImageOutputStore {
                     throw IOException("Could not encode output image")
                 }
             }
-            sourceUri?.let { ExifTools.copyExif(resolver, it, tempFile) }
+            metadata?.let { ExifTools.copyExif(it, tempFile) }
 
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, "$name.jpg")

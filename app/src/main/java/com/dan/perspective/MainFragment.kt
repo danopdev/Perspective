@@ -2,6 +2,7 @@ package com.dan.perspective
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Point
@@ -16,11 +17,15 @@ import android.view.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.lifecycleScope
 import com.dan.perspective.databinding.MainFragmentBinding
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.opencv.android.Utils
-import org.opencv.core.CvType.*
 import org.opencv.core.Mat
-import org.opencv.core.Rect
+import org.opencv.core.Range
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc.*
 import java.io.File
@@ -37,6 +42,7 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         const val MSG_AUTO_DETECT = "Auto detect"
         const val MSG_WARP = "Warping"
         const val MSG_SAVE = "Saving"
+        const val MSG_LOAD = "Loading image"
 
         const val INTENT_OPEN_IMAGE = 2
         const val INTENT_TAKE_PHOTO = 3
@@ -49,17 +55,26 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
     }
 
     private var inputImage = Mat()
-    private var outputImage = Mat()
-    private var outputImageCropped = Mat()
+    private var previewCache: Pair<Bitmap, Bitmap>? = null
+    private var imageVersion = 0
+    private val busyDialogs = mutableSetOf<BusyDialog>()
+    private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key?.startsWith("prev") == true && _binding != null) {
+            settings.reloadPerspective()
+            updateButtons()
+        }
+    }
     private var menuSave: MenuItem? = null
     private var menuPrevPerspective: MenuItem? = null
     private val sharedParams = SharedParams()
     private var tmpPhotoFile: File? = null
     private var capturedPhotoFile: File? = null
 
-    private lateinit var binding: MainFragmentBinding //: ActivityMainBinding by lazy { ActivityMainBinding.inflate(layoutInflater) }
+    private var _binding: MainFragmentBinding? = null
+    private val binding: MainFragmentBinding
+        get() = checkNotNull(_binding)
     private var outputName = Settings.DEFAULT_NAME
-    private var inputUri: Uri? = null
+    private var inputMetadata: Result<Map<String, String>>? = null
 
     private fun updateToSharedParams() {
         sharedParams.cropped = binding.switchCrop.isChecked
@@ -148,11 +163,7 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
                 tmpPhotoFile = null
                 if (resultCode == AppCompatActivity.RESULT_OK && photo != null && photo.length() > 0) {
                     val name = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(System.currentTimeMillis()))
-                    if (setImage(Uri.fromFile(photo), name)) {
-                        capturedPhotoFile = photo
-                    } else if (!photo.delete()) {
-                        Log.w("MainFragment", "Could not delete temporary photo: $photo")
-                    }
+                    setImage(Uri.fromFile(photo), name, photo)
                 } else {
                     if (resultCode == AppCompatActivity.RESULT_OK) showToast("Failed to load the photo")
                     if (photo != null && photo.exists() && !photo.delete()) {
@@ -207,58 +218,66 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         }
     }
 
-    private fun matToBitmap(image: Mat): Bitmap? {
-        if (image.empty()) return null
-
-        val bitmap = Bitmap.createBitmap(
-                image.cols(),
-                image.rows(),
-                Bitmap.Config.ARGB_8888
-        )
-
-        Utils.matToBitmap( image, bitmap)
-        return bitmap
-    }
-
-    private fun setImage(uri: Uri, suggestedName: String? = null): Boolean {
-        val matAndBitmap = loadImage(uri)
-        if (null == matAndBitmap) {
-            showToast("Failed to load the image")
-            return false
-        }
-
-        capturedPhotoFile?.let { previous ->
-            if (!previous.delete()) Log.w("MainFragment", "Could not delete temporary photo: $previous")
-        }
-        capturedPhotoFile = null
-        inputImage = matAndBitmap.first
-        binding.imageEdit.setBitmap(matAndBitmap.second)
-
-        if (null != suggestedName) {
-            outputName = suggestedName
-        } else {
-            outputName = Settings.DEFAULT_NAME
-
+    private fun setImage(uri: Uri, suggestedName: String? = null, photo: File? = null) {
+        val context = requireContext().applicationContext
+        val version = ++imageVersion
+        runViewOperation(MSG_LOAD) {
+            var loaded: Pair<Mat, Bitmap>? = null
+            var metadata: Result<Map<String, String>>? = null
+            var accepted = false
             try {
-                DocumentFile.fromSingleUri(requireContext(), uri)?.name?.let { name ->
-                    if (name.isNotEmpty()) {
-                        val fields = name.split('.')
-                        outputName = fields[0]
+                var name = suggestedName ?: Settings.DEFAULT_NAME
+                withContext(Dispatchers.IO) {
+                    loaded = loadImage(context, uri)
+                    metadata = try {
+                        val stream = context.contentResolver.openInputStream(uri)
+                            ?: throw java.io.FileNotFoundException("Could not open source image metadata")
+                        Result.success(stream.use { ExifTools.readExif(it) })
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("MainFragment", "Could not read image metadata", e)
+                        Result.failure(e)
+                    }
+                    if (suggestedName == null) {
+                        try {
+                            DocumentFile.fromSingleUri(context, uri)?.name?.let {
+                                if (it.isNotEmpty()) name = it.split('.')[0]
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("MainFragment", "Could not read image name", e)
+                        }
                     }
                 }
-            } catch (e: Exception) {
-                e.printStackTrace()
+                if (version != imageVersion) return@runViewOperation
+                val image = checkNotNull(loaded)
+                val previousPhoto = capturedPhotoFile
+                binding.imageEdit.setBitmap(image.second)
+                inputImage.release()
+                inputImage = image.first
+                loaded = null
+                accepted = true
+                capturedPhotoFile = photo
+                previousPhoto?.let { previous ->
+                    if (!previous.delete()) Log.w("MainFragment", "Could not delete temporary photo: $previous")
+                }
+                outputName = name
+                inputMetadata = checkNotNull(metadata)
+                clearOutputImage()
+                updateButtons()
+                if (settings.autoDetectOnOpen) autoDetectPerspective()
+            } finally {
+                loaded?.let {
+                    it.first.release()
+                    it.second.recycle()
+                }
+                if (!accepted && photo != null && photo.exists() && !photo.delete()) {
+                    Log.w("MainFragment", "Could not delete temporary photo: $photo")
+                }
             }
         }
-
-        inputUri = uri
-        clearOutputImage()
-        updateButtons()
-
-        if (settings.autoDetectOnOpen) {
-            autoDetectPerspective()
-        }
-        return true
     }
 
     private fun updateButtons() {
@@ -275,133 +294,71 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         menuPrevPerspective?.isEnabled = enabled && settings.prevHeight > 0
     }
 
-    private fun loadImage(uri: Uri) : Pair<Mat,Bitmap>? {
+    private fun loadImage(context: android.content.Context, uri: Uri): Pair<Mat, Bitmap> {
+        val stream = context.contentResolver.openInputStream(uri)
+            ?: throw java.io.FileNotFoundException("Could not open image")
+        val bitmap = stream.use { BitmapFactory.decodeStream(it) }
+            ?: throw java.io.IOException("Could not decode image")
+        val image = Mat()
         try {
-            val inputStream = requireContext().contentResolver.openInputStream(uri) ?: return null
-            val bitmap = BitmapFactory.decodeStream(inputStream)
-            val image =  Mat()
             Utils.bitmapToMat(bitmap, image)
-            inputStream.close()
             return Pair(image, bitmap)
         } catch (e: Exception) {
-            e.printStackTrace()
-        }
-
-        return null
-    }
-
-    private fun saveImageAsync() {
-        if (inputImage.empty()) return
-
-        warpImageAsync()
-        if (outputImage.empty()) return
-
-        val bitmap = matToBitmap(
-            if (binding.switchCrop.isChecked)
-                outputImageCropped
-            else
-                outputImage) ?: return
-
-        setBusyDialogTitleAsync(MSG_SAVE)
-
-        try {
-            ImageOutputStore.save(requireContext(), bitmap, settings.jpegQuality, outputName, inputUri)
-
-            runOnUiThread {
-                val perspectivePoints = binding.imageEdit.getPerspective()
-                settings.prevWidth = outputImage.width()
-                settings.prevHeight = outputImage.height()
-                settings.prevLeftTopX = perspectivePoints.pointLeftTop.x
-                settings.prevLeftTopY = perspectivePoints.pointLeftTop.y
-                settings.prevRightTopX = perspectivePoints.pointRightTop.x
-                settings.prevRightTopY = perspectivePoints.pointRightTop.y
-                settings.prevLeftBottomX = perspectivePoints.pointLeftBottom.x
-                settings.prevLeftBottomY = perspectivePoints.pointLeftBottom.y
-                settings.prevRightBottomX = perspectivePoints.pointRightBottom.x
-                settings.prevRightBottomY = perspectivePoints.pointRightBottom.y
-                settings.saveProperties()
-
-                menuPrevPerspective?.isEnabled = true
-            }
-
-            showToast("Saved to Pictures/Perspective")
-        } catch (e: Exception) {
-            Log.e("MainFragment", "Failed to save image", e)
-            showToast("Failed to save")
+            image.release()
+            bitmap.recycle()
+            throw e
         }
     }
 
     private fun saveImage() {
         if (inputImage.empty()) return
 
-        runAsync(MSG_SAVE) {
-            saveImageAsync()
+        val crop = binding.switchCrop.isChecked
+        val cached = previewCache?.let { if (crop) it.second else it.first }
+        val snapshot = try {
+            if (cached == null) snapshotImage() else null
+        } catch (e: Exception) {
+            Log.e("MainFragment", "Failed to prepare image for saving", e)
+            showToast("Failed to save")
+            return
         }
-    }
-
-    private fun setBusyDialogTitleAsync(title: String) {
-        runOnUiThread {
-            BusyDialog.setTitle(title)
-        }
-    }
-
-    private fun warpImageAsync() {
-        if (inputImage.empty()) return
-        if (!outputImage.empty()) return
-
-        setBusyDialogTitleAsync(MSG_WARP)
-
-        val perspectivePoints = binding.imageEdit.getPerspective()
-
-        val srcMat = Mat(4, 1, CV_32FC2)
-        srcMat.put(
-            0, 0,
-            perspectivePoints.pointLeftTop.x.toDouble(), perspectivePoints.pointLeftTop.y.toDouble(),
-            perspectivePoints.pointRightTop.x.toDouble(), perspectivePoints.pointRightTop.y.toDouble(),
-            perspectivePoints.pointRightBottom.x.toDouble(), perspectivePoints.pointRightBottom.y.toDouble(),
-            perspectivePoints.pointLeftBottom.x.toDouble(), perspectivePoints.pointLeftBottom.y.toDouble(),
+        val task = ImageSaveManager.save(
+            requireContext().applicationContext, snapshot, cached, binding.imageEdit.getPerspective(),
+            inputImage.width(), inputImage.height(), crop, settings.jpegQuality, outputName,
+            checkNotNull(inputMetadata), settings
         )
-
-        val destLeft = (perspectivePoints.pointLeftTop.x + perspectivePoints.pointLeftBottom.x) / 2.0
-        val destRight = (perspectivePoints.pointRightTop.x + perspectivePoints.pointRightBottom.x) / 2.0
-        val destTop = (perspectivePoints.pointLeftTop.y + perspectivePoints.pointRightTop.y) / 2.0
-        val destBottom = (perspectivePoints.pointLeftBottom.y + perspectivePoints.pointRightBottom.y) / 2.0
-
-        val destMat = Mat(4, 1, CV_32FC2)
-        destMat.put(
-            0, 0,
-            destLeft, destTop,
-            destRight, destTop,
-            destRight, destBottom,
-            destLeft, destBottom
-        )
-
-        val perspectiveMat = getPerspectiveTransform(srcMat, destMat)
-        warpPerspective(inputImage, outputImage, perspectiveMat, inputImage.size(), INTER_LANCZOS4)
-
-        val destLeftInt = destLeft.toInt() + 1
-        val destRightInt = destRight.toInt() - 1
-        val destTopInt = destTop.toInt() + 1
-        val destBottomInt = destBottom.toInt() - 1
-
-        outputImageCropped = Mat(
-            outputImage,
-            Rect(
-                destLeftInt,
-                destTopInt,
-                destRightInt - destLeftInt - 1,
-                destBottomInt - destTopInt - 1))
+        runViewOperation(MSG_SAVE, reportError = false) {
+            task.await()
+            menuPrevPerspective?.isEnabled = true
+        }
     }
 
-    private fun showPreview() {
-        if (inputImage.empty()) return
-        if (outputImage.empty()) return
-        val bitmap = matToBitmap( outputImage) ?: return
-        val bitmapCropped = matToBitmap( outputImageCropped ) ?: return
-        runOnUiThread {
-            updateToSharedParams()
-            PreviewFragment.show(activity, bitmap, bitmapCropped, sharedParams)
+    private fun runViewOperation(title: String, reportError: Boolean = true, action: suspend () -> Unit) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val dialog = BusyDialog(requireContext(), title)
+            busyDialogs.add(dialog)
+            try {
+                dialog.show()
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (reportError) {
+                    Log.e("MainFragment", "$title failed", e)
+                    showToast("$title failed")
+                } else {
+                    Log.e("MainFragment", "$title progress failed", e)
+                }
+            } finally {
+                busyDialogs.remove(dialog)
+                dialog.dismiss()
+            }
         }
+    }
+
+    private fun showPreview(images: Pair<Bitmap, Bitmap>) {
+        updateToSharedParams()
+        PreviewFragment.show(activity, images.first, images.second, sharedParams)
     }
 
     override fun onActivate() {
@@ -411,20 +368,39 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
 
     private fun warpImage() {
         if (inputImage.empty()) return
-        if (!outputImage.empty()) {
-            showPreview()
+        previewCache?.let {
+            showPreview(it)
             return
         }
-
-        runAsync(MSG_WARP) {
-            warpImageAsync()
-            showPreview()
+        runViewOperation(MSG_WARP) {
+            val snapshot = snapshotImage()
+            val points = binding.imageEdit.getPerspective()
+            val version = imageVersion
+            var images: Pair<Bitmap, Bitmap>? = null
+            try {
+                withContext(Dispatchers.Default) { images = ImageProcessor.preview(snapshot, points) }
+                if (version == imageVersion) {
+                    val preview = checkNotNull(images)
+                    previewCache = preview
+                    images = null
+                    showPreview(preview)
+                }
+            } finally {
+                images?.first?.recycle()
+                images?.second?.recycle()
+                snapshot.release()
+            }
         }
     }
 
     private fun clearOutputImage() {
-        outputImage.release()
-        outputImageCropped.release()
+        previewCache = null
+        imageVersion++
+    }
+
+    private fun snapshotImage(): Mat {
+        // A separate header retains the read-only pixels when the editor releases its Mat.
+        return Mat(inputImage, Range.all(), Range.all())
     }
 
     private fun lineIntersection( line1: Pair<PointF, PointF>, line2: Pair<PointF, PointF> ): PointF? {
@@ -452,13 +428,25 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         )
     }
 
-    private fun autoDetectPerspectiveAsync() {
+    private fun autoDetectPerspectiveAsync(input: Mat): PerspectivePoints {
+        val image = Mat()
+        val edges = Mat()
+        val lines = Mat()
+        try {
+            return detectPerspective(input, image, edges, lines)
+        } finally {
+            lines.release()
+            edges.release()
+            image.release()
+        }
+    }
+
+    private fun detectPerspective(input: Mat, image: Mat, edges: Mat, lines: Mat): PerspectivePoints {
         val minValue = AUTO_DETECT_WORK_SIZE * EditPerspectiveImageView.BORDER / 100
         val maxValue = AUTO_DETECT_WORK_SIZE - minValue
 
-        val image = Mat()
         resize(
-                inputImage,
+                input,
                 image,
                 Size( AUTO_DETECT_WORK_SIZE.toDouble(), AUTO_DETECT_WORK_SIZE.toDouble()) ,
                 0.0,
@@ -470,13 +458,11 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         blur(image, image, Size(9.0,9.0))
         threshold( image, image, 0.0,255.0,THRESH_BINARY + THRESH_OTSU)
 
-        val edges = Mat()
         Canny( image, edges, 100.0, 200.0 )
 
         val hLines = mutableListOf<Pair<Point, Point>>()
         val vLines = mutableListOf<Pair<Point, Point>>()
 
-        val lines = Mat()
         HoughLinesP(edges, lines, 1.0, PI / 360, 10, 100.0, 100.0)
         if (!lines.empty()) {
             for (lineIndex in 0 until lines.rows()) {
@@ -554,8 +540,8 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
             }
         }
 
-        val scaleX = inputImage.cols().toFloat() / AUTO_DETECT_WORK_SIZE
-        val scaleY = inputImage.rows().toFloat() / AUTO_DETECT_WORK_SIZE
+        val scaleX = input.cols().toFloat() / AUTO_DETECT_WORK_SIZE
+        val scaleY = input.rows().toFloat() / AUTO_DETECT_WORK_SIZE
 
         val hLineTopF = toLineF(hLineTop, scaleX, scaleY)
         val hLineBottomF = toLineF(hLineBottom, scaleX, scaleY)
@@ -567,17 +553,25 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         val rightTop = lineIntersection( vLineRightF, hLineTopF ) ?: toPointF( Point(maxValue, minValue), scaleX, scaleY )
         val rightBottom = lineIntersection( vLineRightF, hLineBottomF ) ?: toPointF( Point(maxValue, maxValue), scaleX, scaleY )
 
-        runOnUiThread {
-            clearOutputImage()
-            binding.imageEdit.setPerspective(leftTop, rightTop, leftBottom, rightBottom)
-        }
+        return PerspectivePoints(leftTop, rightTop, leftBottom, rightBottom)
     }
 
     private fun autoDetectPerspective() {
         if (inputImage.empty()) return
 
-        runAsync(MSG_AUTO_DETECT) {
-            autoDetectPerspectiveAsync()
+        runViewOperation(MSG_AUTO_DETECT) {
+            val snapshot = snapshotImage()
+            val version = imageVersion
+            try {
+                val points = withContext(Dispatchers.Default) { autoDetectPerspectiveAsync(snapshot) }
+                if (version == imageVersion) {
+                    binding.imageEdit.setPerspective(
+                        points.pointLeftTop, points.pointRightTop, points.pointLeftBottom, points.pointRightBottom
+                    )
+                }
+            } finally {
+                snapshot.release()
+            }
         }
     }
 
@@ -586,7 +580,7 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        binding = MainFragmentBinding.inflate(inflater)
+        _binding = MainFragmentBinding.inflate(inflater)
 
         updateButtons()
 
@@ -618,23 +612,34 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
             }
         }
 
-        var initialUri: Uri? = null
-
-        if (null != activity.intent && null != activity.intent.action) {
-            if (Intent.ACTION_SEND == activity.intent.action) {
-                val extraStream = activity.intent.getParcelableExtra<Parcelable>(Intent.EXTRA_STREAM)
-                if (null != extraStream) {
-                    initialUri = extraStream as Uri
-                }
-            } else if(Intent.ACTION_VIEW == activity.intent.action){
-                initialUri = activity.intent.data
-            }
-        }
-
-        if (null != initialUri) setImage(initialUri)
-
         setHasOptionsMenu(true)
 
         return binding.root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        settings.registerListener(settingsListener)
+        settings.reloadPerspective()
+        updateButtons()
+        val intent = activity.intent
+        val initialUri = when (intent?.action) {
+            Intent.ACTION_SEND -> intent.getParcelableExtra<Parcelable>(Intent.EXTRA_STREAM) as? Uri
+            Intent.ACTION_VIEW -> intent.data
+            else -> null
+        }
+        initialUri?.let { setImage(it) }
+    }
+
+    override fun onDestroyView() {
+        settings.unregisterListener(settingsListener)
+        busyDialogs.forEach { it.dismiss() }
+        busyDialogs.clear()
+        imageVersion++
+        previewCache = null
+        inputMetadata = null
+        inputImage.release()
+        _binding = null
+        super.onDestroyView()
     }
 }
