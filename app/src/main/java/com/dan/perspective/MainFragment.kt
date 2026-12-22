@@ -403,7 +403,7 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         return Mat(inputImage, Range.all(), Range.all())
     }
 
-    private fun lineIntersection( line1: Pair<PointF, PointF>, line2: Pair<PointF, PointF> ): PointF? {
+    private fun lineIntersection( line1: Pair<PointF, PointF>, line2: Pair<PointF, PointF> ): DetectedPoint? {
         val delta1 = PointF( line1.second.x - line1.first.x, line1.second.y - line1.first.y )
         val delta2 = PointF( line2.second.x - line2.first.x, line2.second.y - line2.first.y )
         val cross = delta1.x * delta2.y - delta1.y * delta2.x
@@ -411,7 +411,7 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
 
         val ref = PointF( line2.first.x - line1.first.x, line2.first.y - line1.first.y )
         val t = ( ref.x * delta2.y - ref.y * delta2.x ) / cross
-        return PointF( line1.first.x + delta1.x * t, line1.first.y + delta1.y * t )
+        return DetectedPoint( line1.first.x + delta1.x * t, line1.first.y + delta1.y * t )
     }
 
     private fun toPointF( point: Point, scaleX: Float, scaleY: Float ): PointF {
@@ -428,7 +428,7 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         )
     }
 
-    private fun autoDetectPerspectiveAsync(input: Mat): PerspectivePoints {
+    private fun autoDetectPerspectiveAsync(input: Mat): PerspectivePoints? {
         val image = Mat()
         val edges = Mat()
         val lines = Mat()
@@ -441,7 +441,7 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         }
     }
 
-    private fun detectPerspective(input: Mat, image: Mat, edges: Mat, lines: Mat): PerspectivePoints {
+    private fun detectPerspective(input: Mat, image: Mat, edges: Mat, lines: Mat): PerspectivePoints? {
         val minValue = AUTO_DETECT_WORK_SIZE * EditPerspectiveImageView.BORDER / 100
         val maxValue = AUTO_DETECT_WORK_SIZE - minValue
 
@@ -548,12 +548,21 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         val vLineLeftF = toLineF(vLineLeft, scaleX, scaleY)
         val vLineRightF = toLineF(vLineRight, scaleX, scaleY)
 
-        val leftTop = lineIntersection( vLineLeftF, hLineTopF ) ?: toPointF( Point(minValue, minValue), scaleX, scaleY )
-        val leftBottom = lineIntersection( vLineLeftF, hLineBottomF ) ?: toPointF( Point(minValue, maxValue), scaleX, scaleY )
-        val rightTop = lineIntersection( vLineRightF, hLineTopF ) ?: toPointF( Point(maxValue, minValue), scaleX, scaleY )
-        val rightBottom = lineIntersection( vLineRightF, hLineBottomF ) ?: toPointF( Point(maxValue, maxValue), scaleX, scaleY )
-
-        return PerspectivePoints(leftTop, rightTop, leftBottom, rightBottom)
+        val corners = validatedDetection(
+            listOf(
+                lineIntersection(vLineLeftF, hLineTopF),
+                lineIntersection(vLineRightF, hLineTopF),
+                lineIntersection(vLineRightF, hLineBottomF),
+                lineIntersection(vLineLeftF, hLineBottomF)
+            ),
+            input.cols(),
+            input.rows()
+        ) ?: return null
+        val (leftTop, rightTop, rightBottom, leftBottom) = corners
+        return PerspectivePoints(
+            PointF(leftTop.x, leftTop.y), PointF(rightTop.x, rightTop.y),
+            PointF(leftBottom.x, leftBottom.y), PointF(rightBottom.x, rightBottom.y)
+        )
     }
 
     private fun autoDetectPerspective() {
@@ -565,9 +574,14 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
             try {
                 val points = withContext(Dispatchers.Default) { autoDetectPerspectiveAsync(snapshot) }
                 if (version == imageVersion) {
-                    binding.imageEdit.setPerspective(
-                        points.pointLeftTop, points.pointRightTop, points.pointLeftBottom, points.pointRightBottom
-                    )
+                    if (points == null) {
+                        Log.w("MainFragment", "Auto-detection produced invalid perspective corners")
+                        showToast("Could not detect a valid perspective")
+                    } else {
+                        binding.imageEdit.setPerspective(
+                            points.pointLeftTop, points.pointRightTop, points.pointLeftBottom, points.pointRightBottom
+                        )
+                    }
                 }
             } finally {
                 snapshot.release()
