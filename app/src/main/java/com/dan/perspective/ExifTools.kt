@@ -4,8 +4,7 @@ import android.content.ContentResolver
 import androidx.exifinterface.media.ExifInterface
 import android.net.Uri
 import java.io.File
-import java.io.InputStream
-import java.lang.Exception
+import java.io.FileNotFoundException
 
 
 class ExifTools {
@@ -84,32 +83,17 @@ class ExifTools {
         )
 
         fun copyExif(contentResolver: ContentResolver, sourceUri: Uri, destinationFile: File) {
-            var inputStream: InputStream? = null
-
-            try {
-                inputStream = contentResolver.openInputStream(sourceUri)
-                if (null != inputStream) {
-                    val exifSource = ExifInterface(inputStream)
-                    val exifDestination = ExifInterface(destinationFile)
-
-                    for( tag in EXIF_TAGS ) {
-                        val value = exifSource.getAttribute(tag)
-                        if (null != value) {
-                            exifDestination.setAttribute( tag, value )
-                        }
+            val inputStream = contentResolver.openInputStream(sourceUri)
+                ?: throw FileNotFoundException("Could not open source image metadata")
+            inputStream.use {
+                val exifSource = ExifInterface(it)
+                val exifDestination = ExifInterface(destinationFile)
+                for (tag in EXIF_TAGS) {
+                    exifSource.getAttribute(tag)?.let { value ->
+                        exifDestination.setAttribute(tag, value)
                     }
-
-                    exifDestination.saveAttributes()
                 }
-            } catch(e: Exception) {
-                e.printStackTrace()
-            }
-
-            //clean up
-            try {
-                inputStream?.close()
-            } catch (e: Exception) {
-                e.printStackTrace()
+                exifDestination.saveAttributes()
             }
         }
     }

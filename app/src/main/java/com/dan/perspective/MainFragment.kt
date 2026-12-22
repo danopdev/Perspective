@@ -1,12 +1,13 @@
 package com.dan.perspective
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Point
 import android.graphics.PointF
-import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Parcelable
@@ -40,6 +41,7 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
 
         const val INTENT_OPEN_IMAGE = 2
         const val INTENT_TAKE_PHOTO = 3
+        const val INTENT_SAVE_IMAGE = 4
 
         const val AUTO_DETECT_WORK_SIZE = 1024
 
@@ -54,7 +56,8 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
     private var menuSave: MenuItem? = null
     private var menuPrevPerspective: MenuItem? = null
     private val sharedParams = SharedParams()
-    private lateinit var tmpPhotoFile: File
+    private var tmpPhotoFile: File? = null
+    private var capturedPhotoFile: File? = null
 
     private lateinit var binding: MainFragmentBinding //: ActivityMainBinding by lazy { ActivityMainBinding.inflate(layoutInflater) }
     private var outputName = Settings.DEFAULT_NAME
@@ -138,18 +141,30 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
 
-        if (resultCode == AppCompatActivity.RESULT_OK && null != data) {
-            when (requestCode) {
-                INTENT_OPEN_IMAGE -> {
-                    data.data?.let { uri -> setImage(uri) }
-                }
-
-                INTENT_TAKE_PHOTO -> {
-                    if (tmpPhotoFile.exists()) {
-                        val name = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(System.currentTimeMillis()))
-                        setImage( Uri.fromFile(tmpPhotoFile), name )
-                        tmpPhotoFile.delete()
+        when (requestCode) {
+            INTENT_OPEN_IMAGE -> {
+                if (resultCode == AppCompatActivity.RESULT_OK) data?.data?.let { uri -> setImage(uri) }
+            }
+            INTENT_TAKE_PHOTO -> {
+                val photo = tmpPhotoFile
+                tmpPhotoFile = null
+                if (resultCode == AppCompatActivity.RESULT_OK && photo != null && photo.length() > 0) {
+                    val name = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(System.currentTimeMillis()))
+                    if (setImage(Uri.fromFile(photo), name)) {
+                        capturedPhotoFile = photo
+                    } else if (!photo.delete()) {
+                        Log.w("MainFragment", "Could not delete temporary photo: $photo")
                     }
+                } else {
+                    if (resultCode == AppCompatActivity.RESULT_OK) showToast("Failed to load the photo")
+                    if (photo != null && photo.exists() && !photo.delete()) {
+                        Log.w("MainFragment", "Could not delete temporary photo: $photo")
+                    }
+                }
+            }
+            INTENT_SAVE_IMAGE -> {
+                if (resultCode == AppCompatActivity.RESULT_OK) {
+                    data?.data?.let { uri -> saveImage(uri) }
                 }
             }
         }
@@ -167,15 +182,36 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
     }
 
     private fun startActivityToTakePhoto() {
+        val directory = requireContext().getExternalFilesDir(Environment.DIRECTORY_PICTURES)
+        if (directory == null) {
+            showToast("Camera storage is unavailable")
+            return
+        }
+        val photo = try {
+            File.createTempFile("capture_", ".jpg", directory)
+        } catch (e: java.io.IOException) {
+            Log.e("MainFragment", "Could not create temporary photo", e)
+            showToast("Could not start camera")
+            return
+        }
+        tmpPhotoFile = photo
         val tmpUri = FileProvider.getUriForFile(
             requireContext(),
             "com.dan.perspective.provider",
-            tmpPhotoFile)
+            photo)
 
         val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
             .putExtra(MediaStore.EXTRA_OUTPUT, tmpUri)
-        
-        startActivityForResult(intent, INTENT_TAKE_PHOTO)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+
+        try {
+            startActivityForResult(intent, INTENT_TAKE_PHOTO)
+        } catch (e: ActivityNotFoundException) {
+            tmpPhotoFile = null
+            if (!photo.delete()) Log.w("MainFragment", "Could not delete temporary photo: $photo")
+            Log.e("MainFragment", "No camera app available", e)
+            showToast("No camera app available")
+        }
     }
 
     private fun matToBitmap(image: Mat): Bitmap? {
@@ -191,14 +227,17 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         return bitmap
     }
 
-    private fun setImage(uri: Uri, suggestedName: String? = null) {
+    private fun setImage(uri: Uri, suggestedName: String? = null): Boolean {
         val matAndBitmap = loadImage(uri)
         if (null == matAndBitmap) {
-            inputUri = null
             showToast("Failed to load the image")
-            return
+            return false
         }
 
+        capturedPhotoFile?.let { previous ->
+            if (!previous.delete()) Log.w("MainFragment", "Could not delete temporary photo: $previous")
+        }
+        capturedPhotoFile = null
         inputImage = matAndBitmap.first
         binding.imageEdit.setBitmap(matAndBitmap.second)
 
@@ -226,6 +265,7 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         if (settings.autoDetectOnOpen) {
             autoDetectPerspective()
         }
+        return true
     }
 
     private fun updateButtons() {
@@ -257,7 +297,7 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         return null
     }
 
-    private fun saveImageAsync() {
+    private fun saveImageAsync(destinationUri: Uri?) {
         if (inputImage.empty()) return
 
         warpImageAsync()
@@ -272,30 +312,9 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         setBusyDialogTitleAsync(MSG_SAVE)
 
         try {
-            var fileName = "${outputName}.jpg"
-            var file = File(Settings.SAVE_FOLDER, fileName)
-            var counter = 0
-            while (file.exists() && counter < 998) {
-                counter++
-                val counterStr = "%03d".format(counter)
-                fileName = "${outputName}_${counterStr}.jpg"
-                file = File(Settings.SAVE_FOLDER, fileName)
-            }
-
-            file.parentFile?.mkdirs()
-
-            val outputStream = file.outputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, settings.jpegQuality, outputStream)
-            outputStream.close()
-
-            inputUri?.let { uri ->
-                ExifTools.copyExif( activity.contentResolver, uri, file )
-            }
+            ImageOutputStore.save(requireContext(), bitmap, settings.jpegQuality, outputName, inputUri, destinationUri)
 
             runOnUiThread {
-                //Add it to gallery
-                MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), null, null)
-
                 val perspectivePoints = binding.imageEdit.getPerspective()
                 settings.prevWidth = outputImage.width()
                 settings.prevHeight = outputImage.height()
@@ -312,17 +331,27 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
                 menuPrevPerspective?.isEnabled = true
             }
 
-            showToast("Saved to: $fileName")
+            showToast(if (destinationUri == null) "Saved to Pictures/Perspective" else "Image saved")
         } catch (e: Exception) {
+            Log.e("MainFragment", "Failed to save image", e)
             showToast("Failed to save")
         }
     }
 
-    private fun saveImage() {
+    private fun saveImage(destinationUri: Uri? = null) {
         if (inputImage.empty()) return
 
+        if (destinationUri == null && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/jpeg")
+                .putExtra(Intent.EXTRA_TITLE, "$outputName.jpg")
+            startActivityForResult(intent, INTENT_SAVE_IMAGE)
+            return
+        }
+
         runAsync(MSG_SAVE) {
-            saveImageAsync()
+            saveImageAsync(destinationUri)
         }
     }
 
@@ -573,8 +602,6 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        tmpPhotoFile = File(requireContext().getExternalFilesDir(Environment.DIRECTORY_PICTURES), "tmp.jpg")
-
         binding = MainFragmentBinding.inflate(inflater)
 
         updateButtons()
