@@ -7,7 +7,6 @@ import android.graphics.BitmapFactory
 import android.graphics.Point
 import android.graphics.PointF
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Parcelable
@@ -41,7 +40,6 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
 
         const val INTENT_OPEN_IMAGE = 2
         const val INTENT_TAKE_PHOTO = 3
-        const val INTENT_SAVE_IMAGE = 4
 
         const val AUTO_DETECT_WORK_SIZE = 1024
 
@@ -160,11 +158,6 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
                     if (photo != null && photo.exists() && !photo.delete()) {
                         Log.w("MainFragment", "Could not delete temporary photo: $photo")
                     }
-                }
-            }
-            INTENT_SAVE_IMAGE -> {
-                if (resultCode == AppCompatActivity.RESULT_OK) {
-                    data?.data?.let { uri -> saveImage(uri) }
                 }
             }
         }
@@ -297,7 +290,7 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         return null
     }
 
-    private fun saveImageAsync(destinationUri: Uri?) {
+    private fun saveImageAsync() {
         if (inputImage.empty()) return
 
         warpImageAsync()
@@ -312,7 +305,7 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
         setBusyDialogTitleAsync(MSG_SAVE)
 
         try {
-            ImageOutputStore.save(requireContext(), bitmap, settings.jpegQuality, outputName, inputUri, destinationUri)
+            ImageOutputStore.save(requireContext(), bitmap, settings.jpegQuality, outputName, inputUri)
 
             runOnUiThread {
                 val perspectivePoints = binding.imageEdit.getPerspective()
@@ -331,27 +324,18 @@ class MainFragment(activity: MainActivity) : AppFragment(activity) {
                 menuPrevPerspective?.isEnabled = true
             }
 
-            showToast(if (destinationUri == null) "Saved to Pictures/Perspective" else "Image saved")
+            showToast("Saved to Pictures/Perspective")
         } catch (e: Exception) {
             Log.e("MainFragment", "Failed to save image", e)
             showToast("Failed to save")
         }
     }
 
-    private fun saveImage(destinationUri: Uri? = null) {
+    private fun saveImage() {
         if (inputImage.empty()) return
 
-        if (destinationUri == null && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("image/jpeg")
-                .putExtra(Intent.EXTRA_TITLE, "$outputName.jpg")
-            startActivityForResult(intent, INTENT_SAVE_IMAGE)
-            return
-        }
-
         runAsync(MSG_SAVE) {
-            saveImageAsync(destinationUri)
+            saveImageAsync()
         }
     }
 

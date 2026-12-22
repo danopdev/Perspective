@@ -3,15 +3,11 @@ package com.dan.perspective
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
 import android.provider.MediaStore
-import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -22,37 +18,37 @@ class ImageOutputStoreTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
-    fun writesDocumentAndCopiesExif() {
+    fun savesImageAndCopiesExif() {
         val source = File.createTempFile("source_", ".jpg", context.cacheDir)
-        val directory = requireNotNull(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES))
-        val destination = File.createTempFile("destination_", ".jpg", directory)
         val bitmap = Bitmap.createBitmap(4, 3, Bitmap.Config.ARGB_8888)
+        var savedUri: Uri? = null
         try {
             source.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
             ExifInterface(source).apply {
                 setAttribute(ExifInterface.TAG_MAKE, "Perspective test")
                 saveAttributes()
             }
-            val destinationUri = FileProvider.getUriForFile(context, "${context.packageName}.provider", destination)
-            ImageOutputStore.save(context, bitmap, 90, "test", Uri.fromFile(source), destinationUri)
-            assertNotNull(BitmapFactory.decodeFile(destination.path))
-            assertEquals("Perspective test", ExifInterface(destination).getAttribute(ExifInterface.TAG_MAKE))
+            val uri = ImageOutputStore.save(context, bitmap, 90, "perspective-test-${UUID.randomUUID()}", Uri.fromFile(source))
+            savedUri = uri
+            context.contentResolver.openInputStream(uri)!!.use { assertNotNull(BitmapFactory.decodeStream(it)) }
+            context.contentResolver.openInputStream(uri)!!.use {
+                assertEquals("Perspective test", ExifInterface(it).getAttribute(ExifInterface.TAG_MAKE))
+            }
         } finally {
             bitmap.recycle()
             source.delete()
-            destination.delete()
+            savedUri?.let { context.contentResolver.delete(it, null, null) }
         }
     }
 
     @Test
     fun publishesSeparateImagesInPictures() {
-        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
         val bitmap = Bitmap.createBitmap(4, 3, Bitmap.Config.ARGB_8888)
         val name = "perspective-test-${UUID.randomUUID()}"
         val uris = mutableListOf<Uri>()
         try {
             repeat(2) {
-                uris += ImageOutputStore.save(context, bitmap, 90, name, null, null)
+                uris += ImageOutputStore.save(context, bitmap, 90, name, null)
             }
             assertNotEquals(uris[0], uris[1])
             val names = uris.map { uri ->
@@ -75,23 +71,25 @@ class ImageOutputStoreTest {
     }
 
     @Test
-    fun metadataFailureDoesNotOverwriteDocument() {
-        val directory = requireNotNull(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES))
-        val destination = File.createTempFile("destination_", ".jpg", directory)
+    fun metadataFailureDoesNotPublishImage() {
         val bitmap = Bitmap.createBitmap(4, 3, Bitmap.Config.ARGB_8888)
+        val name = "perspective-test-${UUID.randomUUID()}"
         try {
-            destination.writeText("existing")
-            val destinationUri = FileProvider.getUriForFile(context, "${context.packageName}.provider", destination)
             val missingSource = Uri.fromFile(File(context.cacheDir, "missing-${UUID.randomUUID()}.jpg"))
             try {
-                ImageOutputStore.save(context, bitmap, 90, "test", missingSource, destinationUri)
+                ImageOutputStore.save(context, bitmap, 90, name, missingSource)
                 fail("Expected metadata read to fail")
             } catch (_: java.io.FileNotFoundException) {
-                assertEquals("existing", destination.readText())
+                context.contentResolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Images.Media._ID),
+                    "${MediaStore.Images.Media.DISPLAY_NAME} = ?",
+                    arrayOf("$name.jpg"),
+                    null
+                )!!.use { assertEquals(0, it.count) }
             }
         } finally {
             bitmap.recycle()
-            destination.delete()
         }
     }
 }

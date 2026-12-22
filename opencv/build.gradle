@@ -10,8 +10,8 @@ android {
     }
 
     defaultConfig {
-        minSdkVersion 24
-        targetSdkVersion 30
+        minSdkVersion 29
+        targetSdkVersion 36
     }
 
     buildTypes {
