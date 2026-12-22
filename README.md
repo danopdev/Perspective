@@ -21,9 +21,9 @@ Initial perspective | Auto-detected perspective | Warped preview
 
 With JDK 17 and Android SDK Platform 36 installed, run `./build-release.sh` to build the unsigned release APK in `app/build/outputs/apk/release`. Additional arguments are passed to Gradle.
 
-On Android 10 and newer, edited images are saved to `Pictures/Perspective`. On Android 7–9, choose the save location in the system file picker. No broad storage permission is required.
+The app supports Android 10 and newer. Edited images are saved to `Pictures/Perspective` without broad storage permission.
 
-The bundled OpenCV native libraries are not 16 KB page-size aligned; they need to be rebuilt or replaced for full compatibility with 16 KB Android devices.
+The bundled arm64 OpenCV libraries are aligned for 16 KB memory pages.
 
 ## To Do ##
 
